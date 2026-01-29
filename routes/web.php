@@ -28,3 +28,7 @@ $router->post('admin/settings/update', [AdminController::class, 'updateSettings'
 $router->get('setup-chat', [HomeController::class, 'setupChat']);
 $router->get('contato', [HomeController::class, 'contato']);
 $router->post('chat-proxy', [HomeController::class, 'chatProxy']);
+
+// Facebook Embedded Signup (WhatsApp API)
+$router->get('redirect', [HomeController::class, 'facebookCallback']);
+$router->post('facebook-token-exchange', [HomeController::class, 'facebookTokenExchange']);

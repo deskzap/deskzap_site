@@ -3,6 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <!-- Meta Domain Verification -->
+    <meta name="facebook-domain-verification" content="gc24lxmzt55wfwbo8al5ccec6z79ej" />
     <title><?= $title ?? 'Deskzap' ?></title>
     <!-- Favicon Fixed -->
     <link rel="icon" type="image/svg+xml" href="<?= BASE_URL ?>/images/logo.svg">

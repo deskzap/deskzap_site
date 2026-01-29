@@ -160,4 +160,178 @@ class HomeController extends Controller {
             exit;
         }
     }
+
+    /**
+     * Facebook Embedded Signup Callback Page
+     * URI de redirecionamento para WhatsApp Embedded Signup
+     * Acessível apenas via link direto (não aparece no menu)
+     * @see https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/implementation
+     */
+    public function facebookCallback() {
+        $data = [
+            'title' => 'Facebook Embedded Signup - Deskzap',
+            'fb_app_id' => '1328457051917921',
+            'fb_config_id' => '1159592356257311',
+            'fb_sdk_version' => 'v24.0',
+            'extra_scripts' => '<script src="' . BASE_URL . '/js/particles-init.js?v=' . time() . '"></script>'
+        ];
+        $this->view('facebook_callback', $data);
+    }
+
+    /**
+     * Facebook Token Exchange Endpoint
+     * Recebe o código OAuth e troca por um access token via Graph API
+     * POST /facebook-token-exchange
+     * Body: { "code": "AUTH_CODE", "phone_number_id": "...", "waba_id": "..." }
+     */
+    public function facebookTokenExchange() {
+        header('Content-Type: application/json');
+        
+        // Only accept POST requests
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+            http_response_code(405);
+            echo json_encode(['error' => 'Method not allowed']);
+            exit;
+        }
+        
+        // Get input data
+        $input = json_decode(file_get_contents('php://input'), true);
+        $code = $input['code'] ?? null;
+        $phoneNumberId = $input['phone_number_id'] ?? null;
+        $wabaId = $input['waba_id'] ?? null;
+        
+        if (empty($code)) {
+            http_response_code(400);
+            echo json_encode(['error' => 'Authorization code is required']);
+            exit;
+        }
+        
+        // Facebook App credentials (stored securely on backend)
+        $appId = '1328457051917921';
+        $appSecret = 'a837dd870e3c6bbc00f25d712142da87';
+        
+        // URL da página onde ocorreu o login (deve ser exata para o match do Facebook)
+        // Recebe do frontend para garantir consistência
+        $baseRedirectUri = $input['redirect_uri'] ?? 'https://deskzap.com.br/public/redirect';
+        
+        // Variações para tentar (Facebook é estrito com trailing slashes e www)
+        // O SDK JS pode usar URLs internas ou vazias dependendo do fluxo
+        $redirectUrisToTry = array_unique([
+            $baseRedirectUri,
+            rtrim($baseRedirectUri, '/') . '/',
+            rtrim($baseRedirectUri, '/'),
+            'https://deskzap.com.br/public/redirect',
+            '', // Tentar sem redirect_uri (comum para códigos via SDK)
+            'https://www.facebook.com/connect/login_success.html',
+             // URL interna mencionada pelo usuário como possível origem do SDK
+            'https://developers.facebook.com/es/oauth/callback/' 
+        ]);
+
+        $tokenData = null;
+        $attemptLogs = []; // Array para guardar o resultado de cada tentativa
+
+        foreach ($redirectUrisToTry as $index => $uri) {
+            $url = "https://graph.facebook.com/v24.0/oauth/access_token";
+            $data = [
+                "client_id" => $appId,
+                "client_secret" => $appSecret,
+                "grant_type" => "authorization_code",
+                "redirect_uri" => $uri,
+                "code" => $code
+            ];
+
+            $ch = curl_init();
+            curl_setopt($ch, CURLOPT_URL, $url);
+            curl_setopt($ch, CURLOPT_POST, true);
+            curl_setopt($ch, CURLOPT_POSTFIELDS, http_build_query($data));
+            curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+            curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+            curl_setopt($ch, CURLOPT_TIMEOUT, 30);
+            curl_setopt($ch, CURLOPT_USERAGENT, 'Deskzap-Agent/1.0'); // Identificação opcional, boa prática
+            
+            $response = curl_exec($ch);
+            curl_close($ch);
+
+            $responseData = json_decode($response, true);
+            
+            // Logar resultado da tentativa
+            $attemptLogs[] = [
+                'uri_used' => $uri,
+                'http_response' => $responseData,
+                'status' => isset($responseData['access_token']) ? 'SUCCESS' : 'FAILED'
+            ];
+
+            if (isset($responseData['access_token'])) {
+                $tokenData = $responseData;
+                break; // Sucesso!
+            }
+        }
+
+        if (!$tokenData) {
+            http_response_code(400);
+            echo json_encode([
+                'error' => 'Token exchange failed after retries',
+                'facebook_error' => $lastError['error'] ?? null,
+                'tried_uris' => $redirectUrisToTry
+            ]);
+            exit;
+        }
+
+        
+        // Success! We have the token.
+        $accessToken = $tokenData['access_token'];
+        
+        // Success! We have the token.
+        $accessToken = $tokenData['access_token'];
+        
+        // Fallback: If WABA ID or Phone ID is missing, fetch from Graph API using cURL for robustness
+        if (empty($wabaId) || empty($phoneNumberId)) {
+            // Function to execute cURL GET
+            $fetchGraphData = function($url) {
+                $ch = curl_init();
+                curl_setopt($ch, CURLOPT_URL, $url);
+                curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+                curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+                curl_setopt($ch, CURLOPT_TIMEOUT, 10);
+                $resp = curl_exec($ch);
+                curl_close($ch);
+                return json_decode($resp, true);
+            };
+
+            // 1. Fetch WABA ID (GET /me/whatsapp_business_accounts)
+            if (empty($wabaId)) {
+                $wabaUrl = "https://graph.facebook.com/v24.0/me?fields=whatsapp_business_accounts&access_token={$accessToken}";
+                $wabaData = $fetchGraphData($wabaUrl);
+                
+                if (!empty($wabaData['whatsapp_business_accounts']['data'][0]['id'])) {
+                    $wabaId = $wabaData['whatsapp_business_accounts']['data'][0]['id'];
+                }
+            }
+
+            // 2. Fetch Phone Number ID (GET /{waba_id}/phone_numbers)
+            if (!empty($wabaId) && empty($phoneNumberId)) {
+                $phoneUrl = "https://graph.facebook.com/v24.0/{$wabaId}/phone_numbers?access_token={$accessToken}";
+                $phoneData = $fetchGraphData($phoneUrl);
+                
+                if (!empty($phoneData['data'][0]['id'])) {
+                     $phoneNumberId = $phoneData['data'][0]['id'];
+                }
+            }
+        }
+        
+        // Return the token data along with WABA info (either from input or fetched)
+        $result = [
+            'success' => true,
+            'access_token' => $tokenData['access_token'] ?? null,
+            'token_type' => $tokenData['token_type'] ?? 'bearer',
+            'expires_in' => $tokenData['expires_in'] ?? null,
+            'phone_number_id' => $phoneNumberId,
+            'waba_id' => $wabaId,
+            'fetched_automatically' => (empty($input['waba_id']) && !empty($wabaId)),
+            'message' => 'Token exchange successful! Use this access token to make WhatsApp API calls.'
+        ];
+        
+        echo json_encode($result);
+        exit;
+    }
 }
